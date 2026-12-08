@@ -594,6 +594,19 @@ data-field-google-pay-button-color="white"></script>
 
 <script>
 var paymentToken = null;
+// One idempotency key per payment attempt (2026-12-07). process-payment used
+// to skip a second same-amount charge on an invoice within 10 minutes as a
+// "retry"; it now dedupes on this key instead. Kept while the outcome is
+// unknown (connection error, server error, still processing) so retrying
+// can't charge twice; cleared on any definite answer so a new payment gets a
+// new key.
+var attemptKey = null;
+function newAttemptKey() {
+  if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+  var b = new Uint8Array(16);
+  window.crypto.getRandomValues(b);
+  return Array.prototype.map.call(b, function(x) { return ('0' + x.toString(16)).slice(-2); }).join('');
+}
 var currentMethod = 'card';
 var collectReady = false;
 var fieldErrors = {};
@@ -730,6 +743,7 @@ return el ? el.value.trim() : fallback;
 async function submitToServer() {
 var btn = document.getElementById('pay-btn');
 var status = document.getElementById('status');
+if (!attemptKey) attemptKey = newAttemptKey();
 try {
 var res = await fetch('${processUrl}', {
 method: 'POST',
@@ -746,10 +760,13 @@ body: JSON.stringify({
   billing_address1: billingValue('billing-address', ${jsStr(invoice.customer_address)}),
   billing_city: billingValue('billing-city', ''),
   billing_state: billingValue('billing-state', ''),
-  billing_zip: billingValue('billing-zip', '')
+  billing_zip: billingValue('billing-zip', ''),
+  idempotency_key: attemptKey
 })
 });
 var data = await res.json();
+// Unknown outcome → keep the key so a retry replays this attempt.
+if (!(res.status >= 500 || data.code === 'payment_in_progress')) attemptKey = null;
 if (data.success) {
 document.querySelector('.payment-section').innerHTML =
   '<div class="success-container">' +
